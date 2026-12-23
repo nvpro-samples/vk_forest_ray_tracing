@@ -21,8 +21,8 @@ Usage:
                   redistributed.
 --build-dir       CMake build folder, relative to the repository root
                   (default: _build). Checks that development DLSS binaries
-                  are disabled, locates the build output and the license texts of the
-                  SDKs CMake downloaded into its _deps/.
+                  are disabled and locates the build output and license
+                  texts of the SDKs selected by CMake.
 --dry-run         print what would be copied without writing anything.
 
 Resulting layout:
@@ -692,43 +692,42 @@ def require_file(path: Path, what: str) -> Path:
     return path
 
 
-def copy_streamline_licenses(cache: dict[str, str], deps: Path, lic: Path, *, dry_run: bool = False) -> None:
+def configured_sdk_path(cache: dict[str, str], key: str) -> Path:
+    if not cache.get(key):
+        raise ValueError(f"{key} is missing from the CMake cache. Reconfigure and rebuild before packaging.")
+    return Path(cache[key])
+
+
+def copy_streamline_licenses(sdk_bin: Path, lic: Path, *, ships_nvperf: bool, dry_run: bool = False) -> None:
     """Streamline SDK, plugin and Nsight notices into PACKAGE-LICENSES/streamline."""
-    streamline = Path(cache.get("STREAMLINE_SDK_ROOT") or deps / f"Streamline-{cache.get('STREAMLINE_SDK_VERSION', '')}")
-    if not streamline.is_dir():
-        # STREAMLINE_SDK_VERSION only enters the cache once the application
-        # target is configured; fall back to the folder download_package() made.
-        candidates = sorted(deps.glob("Streamline-*"))
-        if candidates:
-            streamline = candidates[-1]
+    streamline = sdk_bin.parent.parent  # <SDK>/bin/<target>
     copy_file(require_file(streamline / "license.txt", "Streamline SDK license"),
               lic / "streamline" / "license.txt", dry_run=dry_run)
     copy_file(require_file(streamline / "3rd-party-licenses.md", "Streamline third-party notices"),
               lic / "streamline" / "3rd-party-licenses.md", dry_run=dry_run)
-    plugin_licenses = sorted((streamline / "bin" / "x64").glob("*.license.txt"))
+    plugin_licenses = sorted(sdk_bin.glob("*.license.txt"))
     if not plugin_licenses:
-        print(f"Error: no plugin licenses (*.license.txt) under {streamline / 'bin' / 'x64'}.", file=sys.stderr)
+        print(f"Error: no plugin licenses (*.license.txt) under {sdk_bin}.", file=sys.stderr)
         sys.exit(1)
     for entry in plugin_licenses:
         copy_file(entry, lic / "streamline" / entry.name, dry_run=dry_run)
     # license.txt defers sl.nvperf.dll to the Nsight Perf SDK license, a PDF
     # at the SDK root (and the Nsight Graphics SDK license beside it).
     nsight_licenses = sorted(streamline.glob("NVIDIA Nsight*License*"))
-    if not any("Perf" in entry.name for entry in nsight_licenses):
+    if ships_nvperf and not any("Perf" in entry.name for entry in nsight_licenses):
         print(f"Error: Nsight Perf SDK license not found under {streamline}.", file=sys.stderr)
         sys.exit(1)
     for entry in nsight_licenses:
         copy_file(entry, lic / "streamline" / entry.name, dry_run=dry_run)
 
 
-def copy_licenses(output_dir: Path, build_dir: Path, *, ships_streamline: bool = True,
+def copy_licenses(output_dir: Path, bin_dir: Path, cache: dict[str, str], *,
                   dry_run: bool = False) -> None:
     """Adds to PACKAGE-LICENSES/ (the repository's third-party notices, copied by
     copy_runtime) the components the package ships on top of the source tree:
     nvpro_core2 and the SDKs whose DLLs sit next to the executable (DLSS,
-    Streamline when `ships_streamline`, Slang, and the Vulkan SDK for shaderc)."""
+    Streamline when present, Slang, and the Vulkan SDK for shaderc)."""
     lic = output_dir / "PACKAGE-LICENSES"
-    cache = read_cmake_cache(build_dir)
 
     # nvpro_core2 is wherever the build found it (the submodule, a sibling
     # checkout or a clone in the build tree; see cmake/FindNvproCore2.cmake).
@@ -737,22 +736,13 @@ def copy_licenses(output_dir: Path, build_dir: Path, *, ships_streamline: bool =
               lic / "nvpro_core2-LICENSE", dry_run=dry_run)
     copy_directory(nvpro_core2 / "PACKAGE-LICENSES", lic / "nvpro_core2", dry_run=dry_run)
 
-    # The SDKs CMake fetched into <build-dir>/_deps, located the way the build
-    # did: the DLSS version from the download URL in CMakeLists.txt, Streamline
-    # and Slang from the CMake cache.
-    deps = build_dir / "_deps"
-    cmake_lists = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-    m = re.search(r"NVIDIA/DLSS/archive/refs/tags/v([0-9.]+)\.zip", cmake_lists)
-    if m is None:
-        print("Error: DLSS version not found in CMakeLists.txt.", file=sys.stderr)
-        sys.exit(1)
-    dlss_dirs = sorted(deps.glob(f"*/DLSS-{m.group(1)}"))
-    dlss_license = (dlss_dirs[0] if dlss_dirs else deps / f"DLSS-{m.group(1)}") / "LICENSE.txt"
+    dlss_license = configured_sdk_path(cache, "FOREST_DLSS_ROOT") / "LICENSE.txt"
     copy_file(require_file(dlss_license, "DLSS SDK license"), lic / "DLSS-LICENSE.txt", dry_run=dry_run)
 
     # Streamline notices, only when its DLLs ship (USE_STREAMLINE_FG=ON builds).
-    if ships_streamline:
-        copy_streamline_licenses(cache, deps, lic, dry_run=dry_run)
+    if any(bin_dir.glob("sl.*.dll")) or (bin_dir / "NvLowLatencyVk.dll").exists():
+        sdk_bin = configured_sdk_path(cache, "FOREST_STREAMLINE_BIN_DIR")
+        copy_streamline_licenses(sdk_bin, lic, ships_nvperf=(bin_dir / "sl.nvperf.dll").is_file(), dry_run=dry_run)
 
     slang_root = cache.get("Slang_ROOT", "")
     copy_file(require_file(Path(slang_root) / "LICENSE", "Slang license (Slang_ROOT in the CMake cache)"),
@@ -876,9 +866,7 @@ def main() -> None:
         bin_dir = runtime_directory(cache, args.build_config, build_dir)
         validate_streamline_runtime(bin_dir)
         copy_runtime(output_dir, bin_dir, dry_run=args.dry_run)
-        ships_streamline = any(bin_dir.glob("sl.*.dll")) or (bin_dir / "NvLowLatencyVk.dll").exists()
-        copy_licenses(output_dir, build_dir, ships_streamline=ships_streamline,
-                      dry_run=args.dry_run)
+        copy_licenses(output_dir, bin_dir, cache, dry_run=args.dry_run)
 
         if config_path is not None:
             # <output-dir>/assets is where the application looks for a bundled scene

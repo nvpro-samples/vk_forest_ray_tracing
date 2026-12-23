@@ -95,7 +95,7 @@ external/      Submodules: cereal, eigen, LASzip, miniaudio, tinyxml2.
                meshoptimizer is vendored in-tree (modified fork, src/ only).
 nvpro_core2/   Submodule (or fetched by cmake/FindNvproCore2.cmake)
                providing nvvk, nvapp, nvslang, etc.
-cmake/         FindNvproCore2.cmake, ngx.cmake (DLSS SDK).
+cmake/         FindNvproCore2.cmake (nvpro_core2 provides FindNGX.cmake).
 docs/          REFERENCE.md (command line, build options, user interface),
                partitioned_tlas.png (referenced from "Forest module" below) and
                package_readme.md (template of the package README).
