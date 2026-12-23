@@ -31,7 +31,8 @@ scene's `.nvforest` file (0 to 100, default 100) if the forest does not fit in
 GPU memory.
 
 Install the Microsoft Visual C++ Redistributable
-for Visual Studio 2017-2026 (x64); `vulkan-1.dll` comes with the NVIDIA
+for Visual Studio 2017-2026 matching the executable (x64 or Arm64).
+`vulkan-1.dll` comes with the NVIDIA
 driver, and every other DLL the executable loads sits next to it. The
 shaders compile at startup from the `shaders` folders shipped here.
 

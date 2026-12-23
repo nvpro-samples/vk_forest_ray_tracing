@@ -367,6 +367,55 @@ class PackageTests(unittest.TestCase):
         (self.source / "sl.interposer.dll").write_bytes("NVIDIA STREAMLINE PRODUCTION".encode("utf-16-le"))
         package.validate_streamline_runtime(self.source)
 
+    def sdk_license_cache(self, target):
+        (self.source / "nvpro_core2/PACKAGE-LICENSES").mkdir(parents=True)
+        for name in ("nvpro_core2/LICENSE", "custom DLSS/LICENSE.txt", "slang/LICENSE",
+                     "Licenses/LICENSE.txt", "Streamline/license.txt", "Streamline/3rd-party-licenses.md"):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
+        for arch in ("arm64", "x64"):
+            sdk_bin = self.source / "Streamline/bin" / arch
+            sdk_bin.mkdir(parents=True)
+            (sdk_bin / "sl.dlss.license.txt").write_text(arch, encoding="utf-8")
+        (self.source / "CMakeCache.txt").write_text(
+            f"NvproCore2_ROOT:PATH={self.source}\n"
+            f"Slang_ROOT:PATH={self.source / 'slang'}\n"
+            f"FOREST_DLSS_ROOT:INTERNAL={self.source / 'custom DLSS'}\n"
+            f"FOREST_STREAMLINE_BIN_DIR:INTERNAL={self.source / 'Streamline/bin' / target}\n", encoding="utf-8")
+        env = patch.dict("os.environ", VULKAN_SDK=str(self.source))
+        env.start()
+        self.addCleanup(env.stop)
+        return package.read_cmake_cache(self.source)
+
+    def test_arm64_licenses_follow_configured_sdk_paths(self):
+        cache = self.sdk_license_cache("arm64")
+        (self.source / "sl.interposer.dll").touch()
+        package.copy_licenses(self.destination, self.source, cache)
+        notices = self.destination / "PACKAGE-LICENSES"
+        self.assertEqual((notices / "DLSS-LICENSE.txt").read_text(), "custom DLSS/LICENSE.txt")
+        self.assertEqual((notices / "streamline/sl.dlss.license.txt").read_text(), "arm64")
+
+    def test_shipping_nvperf_requires_its_license(self):
+        cache = self.sdk_license_cache("x64")
+        (self.source / "sl.nvperf.dll").touch()
+        with self.assertRaises(SystemExit):
+            package.copy_licenses(self.destination, self.source, cache, dry_run=True)
+        notice = self.source / "Streamline/NVIDIA Nsight Perf SDK License.pdf"
+        notice.write_bytes(b"Perf")
+        package.copy_licenses(self.destination, self.source, cache)
+        notices = self.destination / "PACKAGE-LICENSES/streamline"
+        self.assertEqual((notices / "sl.dlss.license.txt").read_text(), "x64")
+        self.assertEqual((notices / notice.name).read_bytes(), b"Perf")
+
+    def test_streamline_path_required_only_when_shipping_streamline(self):
+        cache = self.sdk_license_cache("arm64")
+        del cache["FOREST_STREAMLINE_BIN_DIR"]
+        package.copy_licenses(self.destination, self.source, cache, dry_run=True)
+        (self.source / "sl.interposer.dll").touch()
+        with self.assertRaisesRegex(ValueError, "FOREST_STREAMLINE_BIN_DIR"):
+            package.copy_licenses(self.destination, self.source, cache, dry_run=True)
+
     def test_development_dlss_is_rejected_before_runtime_copy(self):
         # A complete build: without the DLSS check, main() would reach copy_runtime.
         build = self.root / "build"

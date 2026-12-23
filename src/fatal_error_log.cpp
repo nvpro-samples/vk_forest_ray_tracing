@@ -174,19 +174,24 @@ LONG WINAPI onStructuredException(EXCEPTION_POINTERS* info)
   SymInitialize(process, nullptr, TRUE);
 
   STACKFRAME64 frame{};
-  CONTEXT      context   = *info->ContextRecord;
-  frame.AddrPC.Offset    = context.Rip;
-  frame.AddrPC.Mode      = AddrModeFlat;
-  frame.AddrFrame.Offset = context.Rbp;
-  frame.AddrFrame.Mode   = AddrModeFlat;
-  frame.AddrStack.Offset = context.Rsp;
-  frame.AddrStack.Mode   = AddrModeFlat;
+  CONTEXT      context = *info->ContextRecord;
+#if defined(_M_ARM64)
+  constexpr DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+  frame.AddrPC.Offset     = context.Pc;
+  frame.AddrFrame.Offset  = context.Fp;
+  frame.AddrStack.Offset  = context.Sp;
+#else
+  constexpr DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+  frame.AddrPC.Offset     = context.Rip;
+  frame.AddrFrame.Offset  = context.Rbp;
+  frame.AddrStack.Offset  = context.Rsp;
+#endif
+  frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
 
   alignas(SYMBOL_INFO) char symbolStorage[sizeof(SYMBOL_INFO) + 512]{};
   for(int depth = 0; depth < 48; depth++)
   {
-    if(!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context, nullptr,
-                    SymFunctionTableAccess64, SymGetModuleBase64, nullptr)
+    if(!StackWalk64(machine, process, GetCurrentThread(), &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)
        || frame.AddrPC.Offset == 0)
     {
       break;

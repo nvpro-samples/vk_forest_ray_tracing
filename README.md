@@ -40,8 +40,8 @@ The techniques in this demo are described in:
 
 ## Requirements
 
-- **Windows 10 or 11, 64-bit**, with **Visual Studio 2022** or newer (x64 C++
-  toolset). The demo uses
+- **Windows 10 or 11, 64-bit**, with **Visual Studio 2022** or newer (x64 or
+  Arm64 C++ toolset). The demo uses
   Win32-only Streamline / NGX integration paths and the
   `VK_KHR_external_*_win32` extensions; other platforms are not supported.
   Visual Studio 2019 (16.11.14 or newer, for `std::format` under C++20) builds
@@ -103,6 +103,11 @@ cd vk_forest_ray_tracing
 cmake -S . -B _build
 cmake --build _build --config RelWithDebInfo --parallel
 ```
+
+For a native Windows Arm64 build, install the Arm64 Vulkan SDK, set
+`VULKAN_SDK` to its root and pass `-A ARM64` to the Visual Studio generator.
+Use a separate checkout for each architecture so the runtime DLLs in
+`_bin` stay together.
 
 The first configure downloads the pinned DLSS, Streamline and Slang SDKs
 into the build tree. A warning that the Slang download from its CDN failed is

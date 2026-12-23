@@ -27,7 +27,7 @@ if(NOT WIN32)
 endif()
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "The forest sample requires a 64-bit toolchain. Select an x64 compiler or generator platform.")
+  message(FATAL_ERROR "The forest sample requires a 64-bit toolchain. Select an x64 or ARM64 compiler or generator platform.")
 endif()
 
 # Fail before downloading SDKs when a source archive lacks required submodules.
@@ -642,18 +642,36 @@ if(VKFOREST_STRICT_WARNINGS)
     endif()
 endif()
 
+unset(FOREST_STREAMLINE_BIN_DIR CACHE)
 if(USE_STREAMLINE_FG)
+  # Match FindNGX's target selection. The Visual Studio host and target can differ.
+  if(CMAKE_VS_PLATFORM_NAME)
+    string(TOLOWER "${CMAKE_VS_PLATFORM_NAME}" _SL_TARGET)
+  else()
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _SL_TARGET)
+  endif()
+  if(_SL_TARGET MATCHES "^(arm64|aarch64)$")
+    set(_SL_ARCH arm64)
+    set(_SL_SUFFIX "-aarch64")
+  else()
+    set(_SL_ARCH x64)
+    set(_SL_SUFFIX "")
+  endif()
+
   # Auto-download the Streamline SDK from GitHub if STREAMLINE_SDK_ROOT is not set or invalid.
   # Set STREAMLINE_SDK_ROOT to a local path to use a specific SDK version instead.
   set(STREAMLINE_SDK_VERSION "2.14.1" CACHE STRING "Streamline SDK version to auto-download from GitHub")
   if(NOT STREAMLINE_SDK_ROOT OR NOT EXISTS "${STREAMLINE_SDK_ROOT}/include/sl.h")
     message(STATUS "STREAMLINE_SDK_ROOT not set or invalid, downloading Streamline SDK v${STREAMLINE_SDK_VERSION}...")
+    set(_SL_URLS "https://github.com/NVIDIA-RTX/Streamline/releases/download/v${STREAMLINE_SDK_VERSION}/streamline-sdk-v${STREAMLINE_SDK_VERSION}${_SL_SUFFIX}.zip")
+    # The source archive fallback below builds x64 binaries.
+    if(_SL_ARCH STREQUAL "x64")
+      list(APPEND _SL_URLS "https://github.com/NVIDIA-RTX/Streamline/archive/refs/tags/v${STREAMLINE_SDK_VERSION}.zip")
+    endif()
     download_package(
       NAME Streamline
-      URLS
-        https://github.com/NVIDIA-RTX/Streamline/releases/download/v${STREAMLINE_SDK_VERSION}/streamline-sdk-v${STREAMLINE_SDK_VERSION}.zip
-        https://github.com/NVIDIA-RTX/Streamline/archive/refs/tags/v${STREAMLINE_SDK_VERSION}.zip
-      VERSION ${STREAMLINE_SDK_VERSION}
+      URLS ${_SL_URLS}
+      VERSION "${STREAMLINE_SDK_VERSION}${_SL_SUFFIX}"
       LOCATION STREAMLINE_SOURCE_DIR
     )
     # Auto-detect SDK root: the release asset and source archive have different folder names.
@@ -669,9 +687,13 @@ if(USE_STREAMLINE_FG)
     endif()
   endif()
 
+  if(_SL_ARCH STREQUAL "arm64" AND NOT EXISTS "${STREAMLINE_SDK_ROOT}/bin/arm64/sl.interposer.dll")
+    message(FATAL_ERROR "Set STREAMLINE_SDK_ROOT to the pre-built Arm64 Streamline SDK or disable USE_STREAMLINE_FG.")
+  endif()
+
   # If bin/x64/ is missing, the download was a source-only archive.
   # Run setup.bat + build.bat + package.bat to produce the pre-built binaries.
-  if(STREAMLINE_SDK_ROOT AND NOT EXISTS "${STREAMLINE_SDK_ROOT}/bin/x64/sl.interposer.dll")
+  if(_SL_ARCH STREQUAL "x64" AND STREAMLINE_SDK_ROOT AND NOT EXISTS "${STREAMLINE_SDK_ROOT}/bin/x64/sl.interposer.dll")
     if(EXISTS "${STREAMLINE_SDK_ROOT}/setup.bat")
       message(STATUS "Streamline SDK bin/x64/ not found -- running setup.bat + build.bat + package.bat ...")
       execute_process(
@@ -712,17 +734,22 @@ if(USE_STREAMLINE_FG)
     if(WIN32)
       target_link_libraries(${PROJECT_NAME} PRIVATE dxgi)
 
+      # package.py needs the plugin notices from the same SDK as the runtime.
+      set(FOREST_STREAMLINE_BIN_DIR "${STREAMLINE_SDK_ROOT}/bin/${_SL_ARCH}" CACHE INTERNAL "Streamline runtime directory")
       set(_STREAMLINE_DLL_NAMES
         sl.interposer.dll sl.common.dll sl.dlss.dll sl.dlss_d.dll sl.dlss_g.dll
         sl.reflex.dll sl.pcl.dll sl.nis.dll sl.directsr.dll
-        sl.nvperf.dll NvLowLatencyVk.dll nvngx_dlss.dll nvngx_dlssd.dll nvngx_dlssg.dll
+        nvngx_dlss.dll nvngx_dlssd.dll nvngx_dlssg.dll
       )
+      if(_SL_ARCH STREQUAL "x64")
+        list(APPEND _STREAMLINE_DLL_NAMES sl.nvperf.dll NvLowLatencyVk.dll)
+      endif()
       set(STREAMLINE_DLLS "")
       foreach(_DLL ${_STREAMLINE_DLL_NAMES})
-        if(EXISTS "${STREAMLINE_SDK_ROOT}/bin/x64/${_DLL}")
-          list(APPEND STREAMLINE_DLLS "${STREAMLINE_SDK_ROOT}/bin/x64/${_DLL}")
+        if(EXISTS "${FOREST_STREAMLINE_BIN_DIR}/${_DLL}")
+          list(APPEND STREAMLINE_DLLS "${FOREST_STREAMLINE_BIN_DIR}/${_DLL}")
         else()
-          message(WARNING "Streamline DLL not found (will not be copied): ${STREAMLINE_SDK_ROOT}/bin/x64/${_DLL}")
+          message(WARNING "Streamline DLL not found (will not be copied): ${FOREST_STREAMLINE_BIN_DIR}/${_DLL}")
         endif()
       endforeach()
       if(STREAMLINE_DLLS)
@@ -821,27 +848,14 @@ foreach(_shaderOutput IN LISTS GENERATED_SHADER_GLSL_HEADERS VKFOREST_TEST_SHADE
 endforeach()
 
 #------------------------------------------------------------------------------------------------------------------------------
-download_package(
-  NAME DLSSRR
-  URLS https://github.com/NVIDIA/DLSS/archive/refs/tags/v310.9.1.zip
-  VERSION 310.9.1
-  LOCATION DLSSRR_SOURCE_DIR
-)
-# Set NGX SDK root path
-set(NGX_SDK_ROOT "${DLSSRR_SOURCE_DIR}/DLSS-310.9.1/")
-include(cmake/ngx.cmake)
+# Use nvpro_core2's target-specific NGX libraries and runtime DLLs.
+set(DLSS_VERSION "310.9.1" CACHE STRING "DLSS version to download")
+find_package(NGX REQUIRED MODULE)
+set(FOREST_DLSS_ROOT "${DLSS_ROOT}" CACHE INTERNAL "Resolved DLSS SDK for package.py")
 
 target_link_libraries(${PROJECT_NAME} PRIVATE ngx)
 target_compile_definitions(${PROJECT_NAME} PRIVATE USE_DLSS)
 
-# The rel/ DLLs in every configuration, as nvpro_core2's FindNGX.cmake does;
-# the dev/ ones add a debug overlay and must not be redistributed.
-option(DLSS_USE_DEVELOP_LIBRARIES "Use the non-distributable dev/ DLSS DLLs (debug overlay: Ctrl-Alt-F12)" OFF)
-if(DLSS_USE_DEVELOP_LIBRARIES)
-  file(GLOB DLSS_DLLS "${NGX_SDK_ROOT}/lib/Windows_x86_64/dev/nvngx_*.dll")
-else()
-  file(GLOB DLSS_DLLS "${NGX_SDK_ROOT}/lib/Windows_x86_64/rel/nvngx_*.dll")
-endif()
 # An nvngx DLL the Streamline runtime also ships is taken from Streamline only,
 # so the two copy steps do not overwrite each other; the others still come
 # from the DLSS package.
